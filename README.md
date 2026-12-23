@@ -16,6 +16,7 @@ Updated Jan 02 2024
 - [3. Providing System or Local Webservice](#service)
     - [a. Webservices](#webservice)
     - [b. Webserver/PHP configuration](#phpconfig)
+- [4. Command line validation, without the website](#mpvalidate)
 
 
 <a name="introduction"></a>
@@ -239,3 +240,25 @@ MolProbity!
 Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). The lib/ directory bundles third-party libraries (for example PHPMailer, PDFBox, MySQL Connector/J) that carry their own licenses; see the notices in those files.
 
 MolProbity is the name of the Richardson Lab's structure validation service. Its authorized successor is MolProbity Next, maintained by Vincent Chen and hosted by Phenix, which carries the name forward. The Apache License does not grant permission to use that name (section 6), so please give other forks and derived tools a different name.
+
+
+<a name="mpvalidate"></a>
+## 4. Command line validation, without the website
+
+`cmdline/mpvalidate` needs only CCP4, Phenix or cctbx (with reduce and probe),
+not PHP or a web server. After setting up CCP4 or Phenix as usual:
+
+    cmdline/mpvalidate model.pdb data.mtz
+
+It runs the installed `molprobity.molprobity`, with the same numbers but
+without its repeated calculations, and writes to `model_molprobity/`:
+
+| File | |
+|---|---|
+| `*_summary.txt` | what to look at first, then problems by type |
+| `*_coot.py` | to-do list for Coot 0.9 (Calculate > Run Script...) |
+| `*_probe.txt` | contact dots, loaded by the Coot script |
+| `*_maps.mtz` | 2mFo-DFc and mFo-DFc maps, if there are data |
+| `*.out`, `*.log` | the standard report and log |
+
+Run `cmdline/mpvalidate --help` for the options.

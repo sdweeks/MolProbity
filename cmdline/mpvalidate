@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs mpvalidate.py with the Python that CCP4, Phenix or cctbx provides.
+# Usage: mpvalidate model.pdb [data.mtz] [restraints.cif] [options]
+self="$0"
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in /*) self="$link";; *) self="$(dirname "$self")/$link";; esac
+done
+here=$(cd "$(dirname "$self")" && pwd)
+for py in $MPVALIDATE_PYTHON molprobity.python cctbx.python libtbx.python phenix.python ccp4-python; do
+  if command -v "$py" >/dev/null 2>&1 &&
+     "$py" -c 'import mmtbx.command_line' >/dev/null 2>&1; then
+    exec "$py" "$here/mpvalidate.py" "$@"
+  fi
+done
+echo "mpvalidate: no Python with cctbx found. Set up CCP4 (source ccp4.setup-sh) or Phenix first." >&2
+exit 1
