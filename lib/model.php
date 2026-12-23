@@ -882,6 +882,11 @@ function reduceTrim($inpath, $outpath, $blength='ecloud')
 */
 function reduceNoBuild($inpath, $outpath, $blength='ecloud')
 {
+    exec(cmdReduceNoBuild($inpath, $outpath, $blength));
+}
+
+function cmdReduceNoBuild($inpath, $outpath, $blength='ecloud')
+{
     // Add missing H's without trying to optimize or fix anything
     // $_SESSION[hetdict] is used to set REDUCE_HET_DICT environment variable,
     // so it doesn't need to appear on the command line here.
@@ -891,11 +896,11 @@ function reduceNoBuild($inpath, $outpath, $blength='ecloud')
     if ($blength == 'ecloud')
     {
       //exec("reduce -quiet -oh -his -flip -norotmet -pen9999 -keep -allalt $inpath > $outpath");
-      exec("phenix.reduce -quiet -nobuild9999 $inpath > $outpath");
+      return "phenix.reduce -quiet -nobuild9999 $inpath > $outpath";
     }
     elseif ($blength == 'nuclear')
     {
-      exec("phenix.reduce -quiet -nobuild9999 -nuclear $inpath > $outpath");
+      return "phenix.reduce -quiet -nobuild9999 -nuclear $inpath > $outpath";
     }
 }
 #}}}########################################################################
@@ -912,6 +917,11 @@ function reduceNoBuild($inpath, $outpath, $blength='ecloud')
 */
 function reduceBuild($inpath, $outpath, $blength='ecloud', $use_rename=false)
 {
+    exec(cmdReduceBuild($inpath, $outpath, $blength, $use_rename));
+}
+
+function cmdReduceBuild($inpath, $outpath, $blength='ecloud', $use_rename=false)
+{
     // $_SESSION[hetdict] is used to set REDUCE_HET_DICT environment variable,
     // so it doesn't need to appear on the command line here.
     //exec("reduce -quiet -limit".MP_REDUCE_LIMIT." -build -allalt $inpath > $outpath");
@@ -919,11 +929,11 @@ function reduceBuild($inpath, $outpath, $blength='ecloud', $use_rename=false)
     else $rename_flag = "";
     if ($blength == 'ecloud')
     {
-      exec("phenix.reduce -quiet -build $rename_flag $inpath > $outpath");
+      return "phenix.reduce -quiet -build $rename_flag $inpath > $outpath";
     }
     elseif ($blength == 'nuclear')
     {
-      exec("phenix.reduce -quiet -build -nuclear $rename_flag $inpath > $outpath");
+      return "phenix.reduce -quiet -build -nuclear $rename_flag $inpath > $outpath";
     }
 }
 #}}}########################################################################

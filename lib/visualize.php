@@ -14,8 +14,13 @@ require_once(MP_BASE_DIR.'/lib/strings.php');
 ############################################################################
 function makeRamachandranKin($infile, $outfile)
 {
+    exec(cmdRamachandranKin($infile, $outfile));
+}
+
+function cmdRamachandranKin($infile, $outfile)
+{
     //exec("java -Xmx256m -cp ".MP_BASE_DIR."/lib/hless.jar hless.Ramachandran -nosummary $infile > $outfile");
-    exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -kinplot $infile > $outfile");
+    return "java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -kinplot $infile > $outfile";
 }
 #}}}########################################################################
 
@@ -23,7 +28,12 @@ function makeRamachandranKin($infile, $outfile)
 ############################################################################
 function makeRamachandranPDF($infile, $outfile)
 {
-    exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -pdf $infile $outfile");
+    exec(cmdRamachandranPDF($infile, $outfile));
+}
+
+function cmdRamachandranPDF($infile, $outfile)
+{
+    return "java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -pdf $infile $outfile";
 }
 #}}}########################################################################
 
@@ -45,7 +55,12 @@ function convertKinToPostscript($infile)
 ############################################################################
 function makeCbetaDevPlot($infile, $outfile)
 {
-    exec("molprobity.cbetadev output=bullseye $infile > $outfile");
+    exec(cmdCbetaDevPlot($infile, $outfile));
+}
+
+function cmdCbetaDevPlot($infile, $outfile)
+{
+    return "molprobity.cbetadev output=bullseye $infile > $outfile";
     #if(!$_SESSION['useSEGID'])
     #{
     #  $opt = "-cbdevdump";
@@ -329,7 +344,7 @@ function makeMulticritKin($infiles, $outfile, $opt, $nmrConstraints = null)
 * $nmrConstraints is optional, and if present will generate lines for violated NOEs
 * $clashLimit is an option for probe, to set the clash cutoff to something different than -0.4
 */
-function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(), $nmrConstraints = null, $clashLimit = null)
+function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(), $nmrConstraints = null, $clashLimit = null, $parts = array(), $rota = null)
 {
     if(file_exists($outfile)){
         if(!unlink($outfile)){
@@ -392,7 +407,9 @@ function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(
         if($opt['clashdots'] || $opt['hbdots'] || $opt['vdwdots'])
         {
             #echo "making Probe Dots...\n";
-            if ($clashLimit == null){
+            if (isset($parts['dots'])) {
+              appendFile($parts['dots'], $outfile);
+            } elseif ($clashLimit == null){
               makeProbeDots($infile, $outfile, $opt['hbdots'], $opt['vdwdots'], $opt['clashdots']);
             } else {
               makeProbeDots($infile, $outfile, $opt['hbdots'], $opt['vdwdots'], $opt['clashdots'], $clashLimit);
@@ -402,39 +419,45 @@ function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(
         if($opt['omega'])
         {
             #"making Cis Peptides...\n";
-            makeBadOmegaKin($infile, $outfile);
+            if(isset($parts['omega']))  appendFile($parts['omega'], $outfile);
+            else                        makeBadOmegaKin($infile, $outfile);
             #"Cis Peptides OK\n";
         }
         if($opt['rama'])
         {
             #echo "making Rama...\n";
-            makeBadRamachandranKin($infile, $outfile);
+            makeBadRamachandranKin($infile, $outfile, $parts['rama']);
             #echo "Rama OK\n";
         }
         if($opt['rota'])
         {
             #"making Bad Rota...\n";
-            makeBadRotamerKin($infile, $outfile);
+            makeBadRotamerKin($infile, $outfile, $rota);
             #"Bad Rota OK\n";
         }
         if($opt['geom'])
         {
             #"making Geom...\n";
             #$mpgeo_return_code = makeBadGeomKin($infile, $outfile, $model['stats']['use_cdl']);
-            $mpgeo_return_code = makeBadGeomKin($infile, $outfile, $use_cdl);
-            mpgeo_error_catch($mpgeo_return_code);
+            if(isset($parts['geom'])) appendFile($parts['geom'], $outfile);
+            else
+            {
+                $mpgeo_return_code = makeBadGeomKin($infile, $outfile, $use_cdl);
+                mpgeo_error_catch($mpgeo_return_code);
+            }
             #"Geom OK\n";
         }
         if($opt['cbdev'])
         {
             #"making Cbeta...\n";
-            makeBadCbetaBalls($infile, $outfile);
+            makeBadCbetaBalls($infile, $outfile, $parts['cbdev']);
             #"Cbeta OK\n";
         }
         if($opt['cablam'])
         {
             #"making CaBLAM...\n";
-            makeBadCablamKin($infile, $outfile);
+            if(isset($parts['cablam'])) appendFile($parts['cablam'], $outfile);
+            else                        makeBadCablamKin($infile, $outfile);
             #"CaBLAM OK\n";
         }
         if($opt['pperp'])
@@ -446,7 +469,8 @@ function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(
         if ($opt['suites'])
         {
             #"making Suite markup...\n";
-            makeBadSuiteKin($infile, $outfile);
+            if(isset($parts['suites'])) appendFile($parts['suites'], $outfile);
+            else                        makeBadSuiteKin($infile, $outfile);
             #"Suite markup OK\n":
         }
         if($opt['Bscale'])
@@ -499,6 +523,18 @@ function makeMulticritKin2($infiles, $outfile, $opt, $use_cdl, $viewRes = array(
     }
 
     fclose($h);
+}
+#}}}########################################################################
+
+#{{{ appendFile - adds the contents of one file to the end of another
+############################################################################
+function appendFile($source, $dest)
+{
+    $in  = fopen($source, 'rb');
+    $out = fopen($dest, 'ab');
+    stream_copy_to_stream($in, $out);
+    fclose($in);
+    fclose($out);
 }
 #}}}########################################################################
 
@@ -595,7 +631,7 @@ function makeAltConfKin($infile, $outfile, $mcColor = 'brown', $scColor = 'brown
 * rama is the data from loadRamachandran(),
 * or null to have the data generated automatically.
 */
-function makeBadRamachandranKin($infile, $outfile, $rama = null, $color = 'green')
+function makeBadRamachandranKin($infile, $outfile, $readyMade = null)
 {
     // Put in subgroup to provide Rama master (not needed when using Prekin)
     $out = fopen($outfile, 'a');
@@ -605,8 +641,14 @@ function makeBadRamachandranKin($infile, $outfile, $rama = null, $color = 'green
     // Jane still likes this best.
     //exec("java -Xmx256m -cp ".MP_BASE_DIR."/lib/hless.jar hless.Ramachandran -nosummary -outliers $color < $infile >> $outfile");
 
+    if($readyMade)  appendFile($readyMade, $outfile);
+    else            exec(cmdBadRamachandranKin($infile, $outfile));
+}
+
+function cmdBadRamachandranKin($infile, $outfile)
+{
     // New ramachandran kin from chiropraxis
-    exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -kinmarkup $infile >> $outfile");
+    return "java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -kinmarkup $infile >> $outfile";
 
     // This uses Prekin, but just produces chunks of mainchain. Hard to see.
     /*if(!$rama)
@@ -700,13 +742,19 @@ function makeBadGeomKin($infile, $outfile, $use_cdl) {
 
 #{{{ makeBadCbetaBalls - plots CB dev in 3-D, appending to the given file
 ############################################################################
-function makeBadCbetaBalls($infile, $outfile)
+function makeBadCbetaBalls($infile, $outfile, $readyMade = null)
 {
     $h = fopen($outfile, 'a');
     fwrite($h, "@subgroup {CB dev} dominant\n");
     fclose($h);
 
-    exec("phenix.cbetadev output=kin $infile >> $outfile");
+    if($readyMade)  appendFile($readyMade, $outfile);
+    else            exec(cmdBadCbetaBalls($infile, $outfile));
+}
+
+function cmdBadCbetaBalls($infile, $outfile)
+{
+    return "phenix.cbetadev output=kin $infile >> $outfile";
 //    // C-beta deviation balls >= 0.25A
 //    if(!$_SESSION['useSEGID'])
 //    {
@@ -767,7 +815,12 @@ function makeBadPPerpKin($infile, $outfile)
 ############################################################################
 function makeBadSuiteKin($infile, $outfile)
 {
-    exec("molprobity.suitename markup=True $infile >> $outfile");
+    exec(cmdBadSuiteKin($infile, $outfile));
+}
+
+function cmdBadSuiteKin($infile, $outfile)
+{
+    return "molprobity.suitename markup=True $infile >> $outfile";
 }
 #}}}########################################################################
 
@@ -778,6 +831,11 @@ function makeBadSuiteKin($infile, $outfile)
 */
 function makeProbeDots($infile, $outfile, $hbDots = false, $vdwDots = false, $clashDots = true, $clashLimit = null)
 {
+    exec(cmdProbeDots($infile, $outfile, $hbDots, $vdwDots, $clashDots, $clashLimit));
+}
+
+function cmdProbeDots($infile, $outfile, $hbDots = false, $vdwDots = false, $clashDots = true, $clashLimit = null)
+{
     $ocutval = 10;
     $options = "";
     if(!$hbDots)                                 $options .= " -nohbout";
@@ -787,11 +845,11 @@ function makeProbeDots($infile, $outfile, $hbDots = false, $vdwDots = false, $cl
 
     // -dotmaster adds a "dots" master -- useful when using this kin with Probe remote update
     if ($clashLimit == null) {
-      exec("phenix.probe $options -sepworse -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile");
+      return "phenix.probe $options -sepworse -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile";
       //exec("probe $options -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile");
       //exec("probe $options -4H -quiet -noticks -nogroup -dotmaster -mc -het -stdbonds -self 'ogt$ocutval' $infile >> $outfile");
     } else {
-      exec("phenix.probe $options -sepworse -DIVlow$clashLimit -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile");
+      return "phenix.probe $options -sepworse -DIVlow$clashLimit -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile";
       //exec("probe $options -DIVlow$clashLimit -4H -quiet -noticks -nogroup -dotmaster -mc -het -self 'ogt$ocutval' $infile >> $outfile");
       //exec("probe $options -DIVlow$clashLimit -4H -quiet -noticks -nogroup -dotmaster -mc -het -stdbonds -self 'ogt$ocutval' $infile >> $outfile");
     }
@@ -934,14 +992,24 @@ function makeOccupancyScale($infile, $outfile)
 #{{{ makeBadCablamKin - CaBLAM outlier markup
 function makeBadCablamKin($infile, $outfile)
 {
-    exec("phenix.cablam output_type=kin $infile >> $outfile");
+    exec(cmdBadCablamKin($infile, $outfile));
+}
+
+function cmdBadCablamKin($infile, $outfile)
+{
+    return "phenix.cablam output_type=kin $infile >> $outfile";
 }
 #}}}
 
 #{{{ makeBadOmegaKin - Cis and Twisted Peptide markup
 function makeBadOmegaKin($infile, $outfile)
 {
-    exec("phenix.omegalyze kinemage=True $infile >> $outfile");
+    exec(cmdBadOmegaKin($infile, $outfile));
+}
+
+function cmdBadOmegaKin($infile, $outfile)
+{
+    return "phenix.omegalyze kinemage=True $infile >> $outfile";
 }
 #}}}
 

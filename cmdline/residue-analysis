@@ -144,6 +144,16 @@ function summaryAnalysis($modelID)
         if(!file_exists($rawDir)) mkdir($rawDir, 0777);
     $filename = basename($pdbfile);
 
+    // Start all the programs now, several at a time (slowest first); wait for each below
+    $pool = new MpJobPool();
+    if($optGeom) $pool->add('geom', cmdValidationReport($pdbfile, "$rawDir/$model[prefix]geom.data", $model['stats']['use_cdl']));
+    if($optClash) $pool->add('clash', cmdClashscore($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength));
+    if($optRota) $pool->add('rota', cmdRotamer($pdbfile, "$rawDir/$model[prefix]rota.data"));
+    if($optRama) $pool->add('rama', cmdRamachandran($pdbfile, "$rawDir/$model[prefix]rama.data"));
+    if($optCbeta) $pool->add('cbdev', cmdCbetaDev($pdbfile, "$rawDir/$model[prefix]cbdev.data"));
+    if($optOmega) $pool->add('omega', cmdOmegalyze($pdbfile, "$rawDir/$model[prefix]omega.data"));
+    if($optSuite) $pool->add('suite', cmdSuitenameReport($pdbfile, "$rawDir/$model[prefix]suite.data"));
+
     // Make sure all residues are represented, and in the right order.
     $res = listResidues($pdbfile);
     $Bfact = listResidueBfactors($pdbfile);
@@ -155,34 +165,34 @@ function summaryAnalysis($modelID)
     {
         //runClashlist($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength);
         //$clash = loadClashlist("$rawDir/$model[prefix]clash.data");
-        runClashscore($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength);
+        $pool->wait('clash');
         $clash = loadClashscore("$rawDir/$model[prefix]clash.data");
     }
     if($optCbeta)
     {
-        runCbetaDev($pdbfile, "$rawDir/$model[prefix]cbdev.data");
+        $pool->wait('cbdev');
         $cbdev = loadCbetaDev("$rawDir/$model[prefix]cbdev.data");
         $badCbeta = findCbetaOutliers($cbdev);
     }
     if($optRota)
     {
-        runRotamer($pdbfile, "$rawDir/$model[prefix]rota.data");
+        $pool->wait('rota');
         $rota = loadRotamer("$rawDir/$model[prefix]rota.data");
         $badRota = findRotaOutliers($rota);
     }
     if($optRama)
     {
-        runRamachandran($pdbfile, "$rawDir/$model[prefix]rama.data");
+        $pool->wait('rama');
         $rama = loadRamachandran("$rawDir/$model[prefix]rama.data");
     }
     if($optOmega)
     {
-        runOmegalyze($pdbfile, "$rawDir/$model[prefix]omega.data");
+        $pool->wait('omega');
         $omega = loadOmegalyze("$rawDir/$model[prefix]omega.data");
     }
     if($optGeom)
     {
-      runValidationReport($pdbfile, "$rawDir/$model[prefix]geom.data", $model['stats']['use_cdl']);
+      $pool->wait('geom');
       $bonds = array_merge(loadValidationBondReport("$rawDir/$model[prefix]geom.data","protein"), loadValidationBondReport("$rawDir/$model[prefix]geom.data", "rna"));
       $angles = array_merge(loadValidationAngleReport("$rawDir/$model[prefix]geom.data","protein"), loadValidationAngleReport("$rawDir/$model[prefix]geom.data", "rna"));
       if(count($bonds) == 0) $bonds = null;
@@ -190,7 +200,7 @@ function summaryAnalysis($modelID)
     }
     if($optSuite)
     {
-      runSuitenameReport($pdbfile, "$rawDir/$model[prefix]suite.data");
+      $pool->wait('suite');
       $suites = loadSuitenameReport("$rawDir/$model[prefix]suite.data");
     }
     if($optPucker)

@@ -99,13 +99,25 @@ function summaryAnalysis($modelID)
     $rawDir  = $_SESSION['dataDir'].'/'.MP_DIR_RAWDATA;
         if(!file_exists($rawDir)) mkdir($rawDir, 0777);
 
+    // Start all the programs now, several at a time (slowest first); wait for each below
+    $pool = new MpJobPool();
+    if($optGeom) $pool->add('geom', cmdValidationReport($pdbfile, "$rawDir/$model[prefix]geom.data", $model['stats']['use_cdl']));
+    if($optClash) $pool->add('clash', cmdClashscore($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength));
+    if($optRota) $pool->add('rota', cmdRotamer($pdbfile, "$rawDir/$model[prefix]rota.data"));
+    if($optRama) $pool->add('rama', cmdRamachandran($pdbfile, "$rawDir/$model[prefix]rama.data"));
+    if($optCbeta) $pool->add('cbdev', cmdCbetaDev($pdbfile, "$rawDir/$model[prefix]cbdev.data"));
+    if($optOmega) $pool->add('omega', cmdOmegalyze($pdbfile, "$rawDir/$model[prefix]omega.data"));
+    if($optCablam) $pool->add('cablam', cmdCablam($pdbfile, "$rawDir/$model[prefix]cablam.data"));
+    if($optUndowser) $pool->add('undowser', cmdUnDowser($pdbfile, "$rawDir/$model[prefix]undowser.html"));
+    if($optSuite) $pool->add('suite', cmdSuitenameReport($pdbfile, "$rawDir/$model[prefix]suitename.txt"));
+
     $summaries = array();
 
     if($optClash)
     {
         //runClashlist($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength);
         //$clash = loadClashlist("$rawDir/$model[prefix]clash.data");
-        runClashscore($pdbfile, "$rawDir/$model[prefix]clash.data", $reduce_blength);
+        $pool->wait('clash');
         $clash = loadClashscore("$rawDir/$model[prefix]clash.data");
         $clashstats = runClashStats($pdbstats['resolution'], $clash['scoreAll'], $clash['scoreBlt40']);
         $out .= ":" . $clash['scoreAll'] . ":" . $clash['scoreBlt40'];
@@ -113,7 +125,7 @@ function summaryAnalysis($modelID)
     }
     if($optCbeta)
     {
-        runCbetaDev($pdbfile, "$rawDir/$model[prefix]cbdev.data");
+        $pool->wait('cbdev');
         $cbdev = loadCbetaDev("$rawDir/$model[prefix]cbdev.data");
         $badCbeta = findCbetaOutliers($cbdev);
         //$cbStats = calcCbetaStats($cbdev);
@@ -123,7 +135,7 @@ function summaryAnalysis($modelID)
     if($optRota)
     {
         //This should also switch to summaries
-        runRotamer($pdbfile, "$rawDir/$model[prefix]rota.data");
+        $pool->wait('rota');
         $rota = loadRotamer("$rawDir/$model[prefix]rota.data");
         $badRota = findRotaOutliers($rota);
         $rotaFav = 0;
@@ -132,7 +144,7 @@ function summaryAnalysis($modelID)
     }
     if($optRama)
     {
-        runRamachandran($pdbfile, "$rawDir/$model[prefix]rama.data");
+        $pool->wait('rama');
         $rama = loadRamachandran("$rawDir/$model[prefix]rama.data");
         $summaries['rama'] = loadRamachandranSummary("$rawDir/$model[prefix]rama.data");
         #$ramaStat = loadRamachandranSummary("$rawDir/$model[prefix]rama.data");
@@ -145,7 +157,7 @@ function summaryAnalysis($modelID)
     }
     if($optOmega)
     {
-        runOmegalyze($pdbfile, "$rawDir/$model[prefix]omega.data");
+        $pool->wait('omega');
         $omega = loadOmegalyze("$rawDir/$model[prefix]omega.data");
         $summaries['omega'] = loadOmegaSummary($omega);
         $out .= ":" . ($summaries['omega']['cisprocount']+0) . ":" . ($summaries['omega']['prototal']+0);
@@ -155,7 +167,7 @@ function summaryAnalysis($modelID)
     if($optGeom)
     {
       // run validation, load results
-      runValidationReport($pdbfile, "$rawDir/$model[prefix]geom.data", $model['stats']['use_cdl']);
+      $pool->wait('geom');
       $bonds = array_merge(loadValidationBondReport("$rawDir/$model[prefix]geom.data", "protein"), loadValidationBondReport("$rawDir/$model[prefix]geom.data", "rna"));
       $angles = array_merge(loadValidationAngleReport("$rawDir/$model[prefix]geom.data", "protein"), loadValidationAngleReport("$rawDir/$model[prefix]geom.data", "rna"));
       makeChiralOutlierTable("$rawDir/$model[prefix]geom.data","$rawDir/$model[prefix]chirals.txt");
@@ -212,7 +224,7 @@ function summaryAnalysis($modelID)
     }
     if($optCablam)
     {
-      runCablam($pdbfile, "$rawDir/$model[prefix]cablam.data");
+      $pool->wait('cablam');
       //$cablam = loadCablam("$rawDir/$model[prefix]cablam.data");
       $summaries['cablam'] = loadCablamSummary("$rawDir/$model[prefix]cablam.data");
       //:cablamOutlierPct:caGeomOutlierPct
@@ -225,7 +237,7 @@ function summaryAnalysis($modelID)
     }
     if($optUndowser)
     {
-      runUnDowser($pdbfile, "$rawDir/$model[prefix]undowser.html");
+      $pool->wait('undowser');
       $undowser = loadUndowserSummary("$rawDir/$model[prefix]undowser.html");
       //":waterClashes:totalWaters"
       //'water_clashes' => $clashes,
@@ -254,7 +266,7 @@ function summaryAnalysis($modelID)
     }
     if($optSuite) {
       $outfile = "$rawDir/$model[prefix]suitename.txt";
-      runSuitenameReport($pdbfile, $outfile);
+      $pool->wait('suite');
       $suites = loadSuitenameReport($outfile);
       $badSuites = findSuitenameOutliers($suites);
       $out .= ":" . count($badSuites) . ":" . count($suites);

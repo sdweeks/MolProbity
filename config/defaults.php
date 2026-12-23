@@ -48,6 +48,17 @@ if(!defined("MP_REDUCE_OLD_HET_DICT"))
 if(!defined("MP_REDUCE_LIMIT"))
     define("MP_REDUCE_LIMIT", 10000);
 
+// MP_PARALLEL_JOBS
+//  How many validation programs may run at once for each analysis.
+//  Never exceeds the number of processors. Each one needs its own memory,
+//  which can be more than 1 GB for very large structures.
+//  Use 1 to run them one at a time, e.g. on a busy public server
+//  or when a cluster gives each job a single processor.
+//
+//  Default: 4
+if(!defined("MP_PARALLEL_JOBS"))
+    define("MP_PARALLEL_JOBS", 4);
+
 // MP_UMASK
 //  This is a standard Unix file umask, which means it
 //  specifies which bits WON'T be set in the file permissions.

@@ -11,6 +11,7 @@
         t: residue type (ALA, LYS, etc.), all caps, left justified, space padded
 *****************************************************************************/
 require_once(MP_BASE_DIR.'/lib/strings.php');
+require_once(MP_BASE_DIR.'/lib/jobpool.php'); // for running programs side by side
 require_once(MP_BASE_DIR.'/lib/visualize.php'); // for making kinemages
 require_once(MP_BASE_DIR.'/lib/model.php'); // for making kinemages
 
@@ -120,6 +121,92 @@ function runAnalysis($modelID, $opts)
     $curation = array(
       'showAllOmegaStats' => $opts['chartOmegaForceStats']);
 
+    //{{{ Start all the external programs, several at a time
+    // They're independent of each other. Each section below waits for the
+    // output it needs. Slowest programs go first, to finish soonest overall.
+    $pool = new MpJobPool();
+    $use_cdl  = $model['stats']['use_cdl'];
+    $kinParts = array(); // pieces of the multi-criterion kinemage; see makeMulticritKin2()
+
+    $geomfile       = "$rawDir/$model[prefix]geomvalidation.data";
+    $ramafile       = "$rawDir/$model[prefix]rama.data";
+    $ramaZfile      = "$chartDir/$model[prefix]ramaZ.txt";
+    $ramaKinfile    = "$kinDir/$model[prefix]rama.kin";
+    $ramaPDFfile    = "$chartDir/$model[prefix]rama.pdf";
+    $rotafile       = "$rawDir/$model[prefix]rota.data";
+    $cbdevfile      = "$rawDir/$model[prefix]cbdev.data";
+    $cbdevKinfile   = "$kinDir/$model[prefix]cbetadev.kin";
+    $omegafile      = "$rawDir/$model[prefix]omega.data";
+    $cablamfile     = "$rawDir/$model[prefix]cablam.data";
+    $suitefile      = "$chartDir/$model[prefix]suitename.txt";
+    $suiteStrfile   = "$chartDir/$model[prefix]suitestring.txt";
+    $clashfile      = "$chartDir/$model[prefix]clashlist.txt";
+    $undowserfile   = "$chartDir/$model[prefix]undowser.html";
+
+    if($opts['chartGeom'])
+    {
+        if($opts['kinGeom']) $kinParts['geom'] = mpTempfile("tmp_kin_");
+        $pool->add('geom', cmdValidationReport($infile, $geomfile, $use_cdl, $kinParts['geom']));
+    }
+    if($opts['chartClashlist'])
+        $pool->add('clash', cmdClashscore($infile, $clashfile, $reduce_blength));
+    if($opts['chartImprove'] && ($opts['chartClashlist'] || $opts['chartRota']))
+    {
+        // The same model with the opposite treatment of Asn/Gln/His flips, for comparison
+        $altpdb   = mpTempfile("tmp_altH_pdb_");
+        $altInpath = $modelDir.'/'.($model['parent'] ? $_SESSION['models'][ $model['parent'] ]['pdb'] : $model['pdb']);
+        if($model['isBuilt'])   $pool->add('altH', cmdReduceNoBuild($altInpath, $altpdb, $reduce_blength));
+        else                    $pool->add('altH', cmdReduceBuild($altInpath, $altpdb, $reduce_blength));
+        $altclashfile = mpTempfile("tmp_clashlist_");
+        $pool->add('altclash', cmdClashscore($altpdb, $altclashfile, $reduce_blength), 'altH');
+        $altrotafile = mpTempfile("tmp_rotamer_");
+        $pool->add('altrota', cmdRotamer($altpdb, $altrotafile), 'altH');
+    }
+    if($opts['kinClashes'] || $opts['kinHbonds'] || $opts['kinContacts'])
+    {
+        $kinParts['dots'] = mpTempfile("tmp_kin_");
+        $pool->add('kin_dots', cmdProbeDots($infile, $kinParts['dots'], $opts['kinHbonds'], $opts['kinContacts'], $opts['kinClashes']));
+    }
+    if($opts['chartRama'])
+    {
+        $pool->add('ramaZ', cmdRamaZ($infile, $ramaZfile));
+        $pool->add('rama', cmdRamachandran($infile, $ramafile));
+        $pool->add('ramaKin', cmdRamachandranKin($infile, $ramaKinfile));
+        $pool->add('ramaPDF', cmdRamachandranPDF($infile, $ramaPDFfile));
+    }
+    if($opts['chartRota'])
+        $pool->add('rota', cmdRotamer($infile, $rotafile));
+    if($opts['chartCBdev'])
+    {
+        $pool->add('cbdev', cmdCbetaDev($infile, $cbdevfile));
+        $pool->add('cbdevKin', cmdCbetaDevPlot($infile, $cbdevKinfile));
+    }
+    if($opts['chartOmega'])
+        $pool->add('omega', cmdOmegalyze($infile, $omegafile));
+    if($opts['chartCablamLow'])
+        $pool->add('cablam', cmdCablam($infile, $cablamfile));
+    if($opts['chartSuite'])
+    {
+        $pool->add('suite', cmdSuitenameReport($infile, $suitefile));
+        $pool->add('suiteStr', cmdSuitenameString($infile, $suiteStrfile));
+    }
+    if($opts['chartClashlist'])
+        $pool->add('undowser', cmdUnDowser($infile, $undowserfile));
+    foreach(array(
+        // opts key       => array(name of kinemage piece, function giving the command)
+        'kinRama'         => array('rama',   'cmdBadRamachandranKin'),
+        'kinCBdev'        => array('cbdev',  'cmdBadCbetaBalls'),
+        'kinOmega'        => array('omega',  'cmdBadOmegaKin'),
+        'kinCablamLow'    => array('cablam', 'cmdBadCablamKin'),
+        'kinSuite'        => array('suites', 'cmdBadSuiteKin')) as $opt => $part)
+    {
+        if(!$opts[$opt]) continue;
+        list($name, $cmdFunction) = $part;
+        $kinParts[$name] = mpTempfile("tmp_kin_");
+        $pool->add("kin_$name", $cmdFunction($infile, $kinParts[$name]));
+    }
+    //}}} Start all the external programs, several at a time
+
     //{{{ Run geometry programs and offer kins to user
 
     $summaries = array();
@@ -132,8 +219,7 @@ function runAnalysis($modelID, $opts)
     if($opts['chartGeom'])
     {
         setProgress($tasks, 'geomValidation'); // updates the progress display if running as a background job
-        $geomfile = "$rawDir/$model[prefix]geomvalidation.data";
-        $mpgeo_return_code = runValidationReport($infile, $geomfile, $model['stats']['use_cdl']);
+        $mpgeo_return_code = $pool->wait('geom');
         mpgeo_error_catch($mpgeo_return_code);
         //$protfile = "$rawDir/$model[prefix]protvalidation.data";
         //runValidationReport($infile, $protfile, "protein");
@@ -157,19 +243,17 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'rama'); // updates the progress display if running as a background job
-        $outfile = "$rawDir/$model[prefix]rama.data";
-        runRamachandran($infile, $outfile);
-        $rama = loadRamachandran($outfile);
-        $summaries['rama'] = loadRamachandranSummary($outfile);
+        $pool->wait('rama');
+        $rama = loadRamachandran($ramafile);
+        $summaries['rama'] = loadRamachandranSummary($ramafile);
 
-        $ramaZfile = "$chartDir/$model[prefix]ramaZ.txt";
-        runRamaZ($infile, $ramaZfile);
+        $pool->wait('ramaZ');
         $summaries['ramaZ'] = loadRamaZ($ramaZfile);
 
-        makeRamachandranKin($infile, "$kinDir/$model[prefix]rama.kin");
+        $pool->wait('ramaKin');
         $tasks['rama'] .= " - preview <a href='viewking.php?$_SESSION[sessTag]&url=$kinURL/$model[prefix]rama.kin' target='_blank'>kinemage</a>";
         setProgress($tasks, 'rama'); // so the preview link is visible
-        makeRamachandranPDF($infile, "$chartDir/$model[prefix]rama.pdf");
+        $pool->wait('ramaPDF');
         $tasks['rama'] .= " | <a href='$chartURL/$model[prefix]rama.pdf' target='_blank'>PDF</a>\n";
         setProgress($tasks, 'rama'); // so the preview link is visible
         echo "Ramachandran ran for ".(time() - $startTime)." seconds\n";
@@ -180,9 +264,8 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'rota'); // updates the progress display if running as a background job
-        $outfile = "$rawDir/$model[prefix]rota.data";
-        runRotamer($infile, $outfile);
-        $rota = loadRotamer($outfile);
+        $pool->wait('rota');
+        $rota = loadRotamer($rotafile);
         echo "Rotamers ran for ".(time() - $startTime)." seconds\n";
     }//}}}
 
@@ -191,11 +274,10 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'cbeta'); // updates the progress display if running as a background job
-        $outfile = "$rawDir/$model[prefix]cbdev.data";
-        runCbetaDev($infile, $outfile);
-        $cbdev = loadCbetaDev($outfile);
+        $pool->wait('cbdev');
+        $cbdev = loadCbetaDev($cbdevfile);
 
-        makeCbetaDevPlot($infile, "$kinDir/$model[prefix]cbetadev.kin");
+        $pool->wait('cbdevKin');
         $tasks['cbeta'] .= " - <a href='viewking.php?$_SESSION[sessTag]&url=$kinURL/$model[prefix]cbetadev.kin' target='_blank'>preview</a>";
         setProgress($tasks, 'cbeta'); // so the preview link is visible
         echo "C-beta ran for ".(time() - $startTime)." seconds\n";
@@ -206,10 +288,8 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'omega');
-        $outfile = "$rawDir/$model[prefix]omega.data";
-        //$outfile = "$rawDir/$model[prefix]omega-clashlist.txt";
-        runOmegalyze($infile, $outfile);
-        $omega = loadOmegalyze($outfile);
+        $pool->wait('omega');
+        $omega = loadOmegalyze($omegafile);
         $summaries['omega'] = loadOmegaSummary($omega);
         echo "Omegalyze ran for ".(time() - $startTime)." seconds\n";
     }//}}}
@@ -218,10 +298,9 @@ function runAnalysis($modelID, $opts)
     if($opts['chartCablamLow'])
     {
         setProgress($tasks, 'cablam');
-        $outfile = "$rawDir/$model[prefix]cablam.data";
-        runCablam($infile, $outfile);
-        $cablam = loadCablam($outfile);
-        $summaries['cablam'] = loadCablamSummary($outfile);
+        $pool->wait('cablam');
+        $cablam = loadCablam($cablamfile);
+        $summaries['cablam'] = loadCablamSummary($cablamfile);
     }//}}}
 
     //{{{ Run nucleic acid geometry programs and offer kins to user
@@ -239,16 +318,12 @@ function runAnalysis($modelID, $opts)
     {
         setProgress($tasks, 'suitename'); // updates the progress display if running as a background job
         //$midfile = "$chartDir/$model[prefix]suitedata.txt"; //obsoleted by direct reading of structure files by suitename
-        $outfile = "$chartDir/$model[prefix]suitename.txt";
-        //$mpgeo_return_code = runSuitenameReport($infile, $midfile, $outfile);
-        runSuitenameReport($infile, $outfile);
-        //mpgeo_error_catch($mpgeo_return_code);
-        $suites = loadSuitenameReport($outfile);
-        $tasks['suitename'] .= " - <a href='viewtext.php?$_SESSION[sessTag]&file=$outfile&mode=plain' target='_blank'>preview</a>\n";
+        $pool->wait('suite');
+        $suites = loadSuitenameReport($suitefile);
+        $tasks['suitename'] .= " - <a href='viewtext.php?$_SESSION[sessTag]&file=$suitefile&mode=plain' target='_blank'>preview</a>\n";
         setProgress($tasks, 'suitename'); // so the preview link is visible
 
-        $outfile = "$chartDir/$model[prefix]suitestring.txt";
-        runSuitenameString($infile, $outfile);
+        $pool->wait('suiteStr');
 
         if($opts['kinSuiteHighD'])
         {
@@ -265,19 +340,15 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'clashlist'); // updates the progress display if running as a background job
-        $outfile = "$chartDir/$model[prefix]clashlist.txt";
-        #runClashlist($infile, $outfile, $reduce_blength);
-        runClashscore($infile, $outfile, $reduce_blength);
-        #$clash = loadClashlist($outfile);
-        $clash = loadClashscore($outfile);
+        $pool->wait('clash');
+        $clash = loadClashscore($clashfile);
         //$clashPct = runClashStats($model['stats']['resolution'], $clash['scoreAll'], $clash['scoreBlt40']);
-        $tasks['clashlist'] .= " - <a href='viewtext.php?$_SESSION[sessTag]&file=$outfile&mode=plain' target='_blank'>preview</a>\n";
+        $tasks['clashlist'] .= " - <a href='viewtext.php?$_SESSION[sessTag]&file=$clashfile&mode=plain' target='_blank'>preview</a>\n";
         setProgress($tasks, 'clashlist'); // so the preview link is visible
         echo "chartClashlist ran for ".(time() - $startTime)." seconds\n";
 
-        $outfile = "$chartDir/$model[prefix]undowser.html";
-        runUnDowser($infile, $outfile);
-        $undowser = loadUndowserSummary($outfile);
+        $pool->wait('undowser');
+        $undowser = loadUndowserSummary($undowserfile);
     }
     //}}} Run all-atom contact programs and offer kins to user
 
@@ -303,19 +374,15 @@ function runAnalysis($modelID, $opts)
     {
         $startTime = time();
         setProgress($tasks, 'improve'); // updates the progress display if running as a background job
-        $altpdb = mpTempfile("tmp_altH_pdb_");
         $mainClashscore = ($clash ? $clash['scoreAll'] : 0);
         $mainRotaCount = ($rota ? count(findRotaOutliers($rota)) : 0);
         $improvementList = array();
 
         if($model['isBuilt']) // file has been through reduce -build or reduce -fix
         {
-            $altInpath = $modelDir . '/'. $_SESSION['models'][ $model['parent'] ]['pdb'];
-            reduceNoBuild($altInpath, $altpdb, $reduce_blength);
             // Rotamers
-                $outfile = mpTempfile("tmp_rotamer_");
-                runRotamer($altpdb, $outfile);
-                $altrota = loadRotamer($outfile);
+                $pool->wait('altrota');
+                $altrota = loadRotamer($altrotafile);
                 $altRotaCount = count(findRotaOutliers($altrota));
                 if($altRotaCount > $mainRotaCount)
                 {
@@ -328,16 +395,11 @@ function runAnalysis($modelID, $opts)
                       $improvementList[] = "fixed ".($altRotaCount - $mainRotaCount)." bad rotamer";
                     }
                 }
-                unlink($outfile);
             // Clashes
-                $outfile = mpTempfile("tmp_clashlist_");
-                #runClashlist($altpdb, $outfile, $reduce_blength);
-                runClashscore($altpdb, $outfile, $reduce_blength);
-                #$altclash = loadClashlist($outfile);
-                $altclash = loadClashscore($outfile);
+                $pool->wait('altclash');
+                $altclash = loadClashscore($altclashfile);
                 if(($altclash['scoreAll'] - $mainClashscore)>=0.005) //0.005 is the smallest change that will still be reported by the sprintf("%.2f") below
                     $improvementList[] = "improved your clashscore by ".sprintf("%.2f",($altclash['scoreAll'] - $mainClashscore))." points";
-                unlink($outfile);
             if(count($improvementList) > 0)
             {
                 $improveText .= "<div class='feature'>By adding H to this model and allowing Asn/Gln/His flips, you have already ";
@@ -347,30 +409,20 @@ function runAnalysis($modelID, $opts)
         }
         elseif($mainClashscore > 0 || $mainRotaCount > 0) // if file was run through reduce at all, flips were not allowed
         {
-            if($model['parent']) $altInpath = $_SESSION['models'][ $model['parent'] ]['pdb'];
-            else $altInpath = $model['pdb'];
-            $altInpath = "$modelDir/$altInpath";
-            reduceBuild($altInpath, $altpdb, $reduce_blength);
             if($mainRotaCount > 0)
             {
-                $outfile = mpTempfile("tmp_rotamer_");
-                runRotamer($altpdb, $outfile);
-                $altrota = loadRotamer($outfile);
+                $pool->wait('altrota');
+                $altrota = loadRotamer($altrotafile);
                 $altRotaCount = count(findRotaOutliers($altrota));
                 if($altRotaCount < $mainRotaCount)
                     $improvementList[] = "fix ".($mainRotaCount - $altRotaCount)." bad rotamers";
-                 unlink($outfile);
            }
             if($mainClashscore > 0)
             {
-                $outfile = mpTempfile("tmp_clashlist_");
-                #runClashlist($altpdb, $outfile, $reduce_blength);
-                runClashscore($altpdb, $outfile, $reduce_blength);
-                #$altclash = loadClashlist($outfile);
-                $altclash = loadClashscore($outfile);
+                $pool->wait('altclash');
+                $altclash = loadClashscore($altclashfile);
                 if(($mainClashscore - $altclash['scoreAll'])>=0.005) //0.005 is the smallest change that will still be reported by the sprintf("%.2f") below
                     $improvementList[] = "improve your clashscore by ".sprintf("%.2f",($mainClashscore - $altclash['scoreAll']))." points";
-                unlink($outfile);
             }
             if(count($improvementList) > 0)
             {
@@ -379,8 +431,13 @@ function runAnalysis($modelID, $opts)
                 $improveText .= ".</div>\n";
             }
         }
-        unlink($altpdb);
         echo "chart Improve ran for ".(time() - $startTime)." seconds\n";
+    }
+    if(isset($altpdb))
+    {
+        // These aren't used if the main model had nothing to improve
+        foreach(array('altrota', 'altclash', 'altH') as $name) $pool->cancel($name);
+        foreach(array($altrotafile, $altclashfile, $altpdb) as $tmp) unlink($tmp);
     }
     //}}} Report on improvements (that could be) made by by MolProbity
 
@@ -446,9 +503,12 @@ function runAnalysis($modelID, $opts)
             //echo "Ran calcLocalBadness\n";
             $viewRes = array_keys(calcLocalBadness($infile, 10, $clash, $rama, $rota, $cbdev, $pperp));
         }
-        makeMulticritKin2(array($infile), $outfile, $mcKinOpts, $model['stats']['use_cdl'],
+        foreach($kinParts as $name => $file)
+            if($name != 'geom') $pool->wait("kin_$name"); // geom was waited for above
+        makeMulticritKin2(array($infile), $outfile, $mcKinOpts, $use_cdl,
         #    array_keys(findAllOutliers($clash, $rama, $rota, $cbdev, $pperp)));
-            $viewRes);
+            $viewRes, null, null, $kinParts, $rota);
+        foreach($kinParts as $file) unlink($file);
 
         // EXPERIMENTAL: gzip compress large multikins
         if(filesize($outfile) > MP_KIN_GZIP_THRESHOLD)
@@ -682,15 +742,20 @@ function findBasePhosPerpOutliers($input)
 ############################################################################
 function runCbetaDev($infile, $outfile)
 {
+    exec(cmdCbetaDev($infile, $outfile));
+}
+
+function cmdCbetaDev($infile, $outfile)
+{
     if(!$_SESSION['useSEGID'])
     {
       //exec("prekin -cbdevdump $infile > $outfile");
-      exec("phenix.cbetadev $infile > $outfile");
+      return "phenix.cbetadev $infile > $outfile";
     }
     else #use segid in place of chainid
     {
       //exec("prekin -cbdevdump -segid $infile > $outfile");
-      exec("phenix.cbetadev $infile > $outfile");
+      return "phenix.cbetadev $infile > $outfile";
     }
 }
 #}}}########################################################################
@@ -827,6 +892,11 @@ function runClashlist($infile, $outfile, $blength="ecloud")
 ############################################################################
 function runClashscore($infile, $outfile, $blength="ecloud", $clash_cutoff=-0.4)
 {
+    exec(cmdClashscore($infile, $outfile, $blength, $clash_cutoff));
+}
+
+function cmdClashscore($infile, $outfile, $blength="ecloud", $clash_cutoff=-0.4)
+{
     #clash_cutoff flag not currently in use in phenix.clashscore, commandlines preserved for posterity
     #$bcutval = 40;
     #$ocutval = 10;
@@ -834,12 +904,12 @@ function runClashscore($infile, $outfile, $blength="ecloud", $clash_cutoff=-0.4)
     if($blength == "ecloud")
     {
       #exec("phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True clash_cutoff=$clash_cutoff $infile > $outfile");
-      exec("phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True $infile > $outfile");
+      return "phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True $infile > $outfile";
     }
     elseif($blength == "nuclear")
     {
       #exec("phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True clash_cutoff=$clash_cutoff nuclear=True $infile > $outfile");
-      exec("phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True nuclear=True $infile > $outfile");
+      return "phenix.clashscore b_factor_cutoff=40 keep_hydrogens=True nuclear=True $infile > $outfile";
     }
 }
 #}}}########################################################################
@@ -1065,7 +1135,12 @@ function runClashStats($resol, $clashscore, $clashscoreBlt40)
 ############################################################################
 function runUnDowser($infile, $outfile)
 {
-  exec("python ".MP_BASE_DIR."/cmdline/undowser.py $infile > $outfile");
+    exec(cmdUnDowser($infile, $outfile));
+}
+
+function cmdUnDowser($infile, $outfile)
+{
+  return "python ".MP_BASE_DIR."/cmdline/undowser.py $infile > $outfile";
 }
 #}}}############################################################################
 
@@ -1073,13 +1148,18 @@ function runUnDowser($infile, $outfile)
 ############################################################################
 function runRotamer($infile, $outfile)
 {
+    exec(cmdRotamer($infile, $outfile));
+}
+
+function cmdRotamer($infile, $outfile)
+{
     // Very large files (1htq) need extra memory
     //exec("java -Xmx256m -cp ".MP_BASE_DIR."/lib/hless.jar hless.Rotamer -raw $infile > $outfile");
     //java-based
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Rotalyze $infile > $outfile");
     //cctbx-based
     //exec("phenix.rotalyze data_version=8000 $infile > $outfile");
-    exec("phenix.rotalyze $infile > $outfile"); #data_version flag not currently in use
+    return "phenix.rotalyze $infile > $outfile"; #data_version flag not currently in use
 }
 #}}}########################################################################
 
@@ -1184,9 +1264,14 @@ function findRotaOutliers($rota)
 ############################################################################
 function runRamachandran($infile, $outfile)
 {
+    exec(cmdRamachandran($infile, $outfile));
+}
+
+function cmdRamachandran($infile, $outfile)
+{
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/hless.jar hless.Ramachandran -nokin -raw $infile > $outfile");
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/chiropraxis.jar chiropraxis.rotarama.Ramalyze -raw $infile > $outfile");
-    exec("phenix.ramalyze $infile > $outfile");
+    return "phenix.ramalyze $infile > $outfile";
 }
 #}}}########################################################################
 
@@ -1318,8 +1403,13 @@ function findRamaOutliers($rama)
 */
 function runRamaZ($infile, $outfile)
 {
+    exec(cmdRamaZ($infile, $outfile));
+}
+
+function cmdRamaZ($infile, $outfile)
+{
     #can also run as phenix.rama_z
-    exec("mmtbx.rama_z $infile > $outfile");
+    return "mmtbx.rama_z $infile > $outfile";
 }
 ############################################################################
 #}}}
@@ -1376,7 +1466,12 @@ function loadRamaZ($datafile)
 ############################################################################
 function runOmegalyze($infile, $outfile)
 {
-    exec("phenix.omegalyze nontrans_only=False $infile > $outfile");
+    exec(cmdOmegalyze($infile, $outfile));
+}
+
+function cmdOmegalyze($infile, $outfile)
+{
+    return "phenix.omegalyze nontrans_only=False $infile > $outfile";
 }
 #}}}########################################################################
 
@@ -1530,13 +1625,18 @@ function loadOmegaSummary($omega)
 ############################################################################
 function runSuitenameReport($infile, $outfile)
 {
+    exec(cmdSuitenameReport($infile, $outfile));
+}
+
+function cmdSuitenameReport($infile, $outfile)
+{
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/dangle.jar dangle.Dangle rnabb $infile | suitename -report > $outfile");
     //formerly a single exec with a pipe, this has been broken into two execs to facilitate mp_geo error catching
     //exec("mmtbx.mp_geo rna_backbone=True pdb=$infile > $midfile",$arg_list_filler,$mpgeo_return_code);
     //if($mp_geo_return_code != 0) return $mpgeo_return_code; //skip suitename step if bad input
     //exec("phenix.suitename -report -pointIDfields 7 -altIDfield 6 < $midfile > $outfile");
     //Now a straight call to suitename, which can read structure files directly
-    exec("molprobity.suitename report=True $infile > $outfile");
+    return "molprobity.suitename report=True $infile > $outfile";
     //return $mpgeo_return_code;
 }
 #}}}########################################################################
@@ -1647,12 +1747,17 @@ function findSuitenameOutliers($suites)
 ############################################################################
 function runSuitenameString($infile, $outfile)
 {
+    exec(cmdSuitenameString($infile, $outfile));
+}
+
+function cmdSuitenameString($infile, $outfile)
+{
     // Unix "fold" is used to wrap long lines to reasonable lengths,
     // so they display OK in the <PRE> region of the HTML page.
     // 60 was selected because it makes counting to specific positions easier (20 suites/line)
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/dangle.jar dangle.Dangle rnabb $infile | suitename -string -oneline | fold -w 60 > $outfile");
     //exec("mmtbx.mp_geo rna_backbone=True pdb=$infile | phenix.suitename -string -oneline -pointIDfields 7 -altIDfield 6 | fold -w 60 > $outfile");
-    exec("molprobity.suitename string=True oneline=True $infile > $outfile");
+    return "molprobity.suitename string=True oneline=True $infile > $outfile";
 
 }
 #}}}########################################################################
@@ -1661,7 +1766,12 @@ function runSuitenameString($infile, $outfile)
 ############################################################################
 function runCablam($infile, $outfile)
 {
-    exec("phenix.cablam output_type=text $infile > $outfile");
+    exec(cmdCablam($infile, $outfile));
+}
+
+function cmdCablam($infile, $outfile)
+{
+    return "phenix.cablam output_type=text $infile > $outfile";
 }
 #}}}########################################################################
 
@@ -1800,11 +1910,21 @@ function findCablamOutliers($cablam)
 ############################################################################
 function runValidationReport($infile, $outfile, $use_cdl)
 {
+    exec(cmdValidationReport($infile, $outfile, $use_cdl),$arg_list_filler,$mpgeo_return_code);
+    return $mpgeo_return_code;
+}
+
+/**
+* If $kinfile is given, the kinemage made by makeBadGeomKin() is written there too,
+* for much less than the cost of running mp_geo again.
+*/
+function cmdValidationReport($infile, $outfile, $use_cdl, $kinfile = null)
+{
     //exec("java -Xmx512m -cp ".MP_BASE_DIR."/lib/dangle.jar dangle.Dangle -$moltype -validate -outliers -sigma=0.0 $infile > $outfile");
     if($use_cdl) {$uc = "True";}
     else {$uc = "False"; }
-    exec("mmtbx.mp_geo pdb=$infile out_file=$outfile cdl=$uc outliers_only=False bonds_and_angles=True",$arg_list_filler,$mpgeo_return_code);
-    return $mpgeo_return_code;
+    if($kinfile) return "python ".MP_BASE_DIR."/cmdline/mp_geo_with_kin.py $infile $outfile $kinfile $uc";
+    return "mmtbx.mp_geo pdb=$infile out_file=$outfile cdl=$uc outliers_only=False bonds_and_angles=True";
 }
 #}}}########################################################################
 
