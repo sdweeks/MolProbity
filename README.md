@@ -267,4 +267,12 @@ without its repeated calculations, and writes to `model_molprobity/`:
 | `*_maps.mtz` | 2mFo-DFc and mFo-DFc maps, if there are data |
 | `*.out`, `*.log` | the standard report and log |
 
+To take the restraints of ligands from your own CCP4-style monomer library:
+
+    cmdline/mpvalidate model.pdb data.mtz monomer_library=/path/to/monomers
+
+or set `MPVALIDATE_MONOMER_LIBRARY=/path/to/monomers` to always do so. Amino
+acids, nucleotides and the links between them still use the restraints that
+come with cctbx, which cannot read the links in recent CCP4 libraries.
+
 Run `cmdline/mpvalidate --help` for the options.

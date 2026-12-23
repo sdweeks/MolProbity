@@ -18,6 +18,11 @@ faster and with output that is easier to use. Files are written to the folder
 Options:
   nproc=N       processes to use (default: 4, or fewer if the machine has less)
   outdir=DIR    write to this folder instead
+  monomer_library=DIR
+                take the restraints of ligands from this CCP4-style monomer
+                library (the folder with subfolders a, b, c...). Restraints
+                files on the command line go first. To always use it, set the
+                environment variable MPVALIDATE_MONOMER_LIBRARY
   Any molprobity.molprobity option also works, for example
   xray_data.labels=..., output.maps=False. With output.prefix=NAME, files are
   named NAME_summary.txt and so on, in the current folder.
@@ -604,12 +609,21 @@ def residue_lines(residue, number=None, most=100):
       residue.label() if i == 0 else "", text))
   return lines
 
-def write_summary(file_name, problems, model_file, data_file, names):
+def write_summary(file_name, problems, model_file, data_file, names,
+                  library=None, restraints=(), unchecked=()):
   v = problems.validation
   lines = ["MolProbity summary", "==================", "",
     "Model:  %s" % model_file]
   if data_file: lines.append("Data:   %s" % data_file)
+  if restraints:
+    lines.append("Ligand restraints: %s" % library)
+    lines.append("        for %s" % ", ".join(name for name, path in restraints))
   lines.append("Date:   %s" % time.strftime("%Y-%m-%d %H:%M"))
+
+  if unchecked:
+    lines += ["", "WARNING: no restraints for %s, so geometry was not checked." %
+      ", ".join(unchecked),
+      "Add a restraints file (.cif) to the command, or use monomer_library=..."]
 
   lines += heading("Overall quality")
   lines.append("  %-29s %10s   %s" % ("", "value", "goal"))
@@ -987,7 +1001,11 @@ def is_model(name):
   return re.search(r"\.(pdb|ent|cif|mmcif)(\.gz)?$", name.lower()) is not None
 
 def parse(args):
-  """Takes out nproc, outdir and output.prefix; the rest goes to MolProbity"""
+  """
+  Takes out nproc, outdir, output.prefix and monomer_library; the rest goes to
+  MolProbity
+  """
+  library = os.environ.get("MPVALIDATE_MONOMER_LIBRARY")
   try: n_cpu = len(os.sched_getaffinity(0))
   except AttributeError: n_cpu = os.cpu_count() or 1
   nproc, outdir, prefix, rest = min(4, n_cpu), None, None, []
@@ -999,9 +1017,71 @@ def parse(args):
         sys.exit("mpvalidate: nproc must be a whole number, 1 or more")
       nproc = int(value)
     elif equals and name == "outdir": outdir = value
+    elif equals and name == "monomer_library": library = value
     elif equals and name in ("output.prefix", "prefix"): prefix = value
     else: rest.append(arg)
-  return nproc, outdir, prefix, rest
+  return nproc, outdir, prefix, library, rest
+
+def files_in(args):
+  for arg in args:
+    name = arg.partition("=")[2] if "=" in arg and not os.path.exists(arg) \
+      else arg
+    if os.path.isfile(name): yield name
+
+def find_library(path):
+  """The folder of the library itself, also if given that of CCP4"""
+  path = os.path.expanduser(path)
+  for folder in (path, os.path.join(path, "monomers"),
+                 os.path.join(path, "lib", "data", "monomers")):
+    if os.path.isdir(os.path.join(folder, "a")) and \
+       os.path.isdir(os.path.join(folder, "g")): return folder
+  sys.exit("mpvalidate: not a monomer library (no subfolders a, b, c...): %s"
+    % path)
+
+def library_restraints(library, args):
+  """
+  Files in the library for the ligands of the model: [(residue name, file)].
+
+  Only ligands, and not the whole library, by pointing cctbx to it: cctbx
+  misreads the links between residues in recent CCP4 libraries. It then checks
+  no peptide bonds, without saying so, or crashes. For the same reason other
+  residues are taken from the library only if cctbx does not have them.
+  """
+  import iotbx.pdb
+  names, given = set(), set()
+  for name in files_in(args):
+    if not is_model(name): continue
+    if name.lower().endswith("cif"):
+      with open(name, errors="replace") as f: text = f.read()
+      given.update(re.findall(r"^data_comp_(\S+)", text, flags=re.M))
+      if not re.search(r"^_atom_site\.", text, flags=re.M): continue
+    hierarchy = iotbx.pdb.input(file_name=name).construct_hierarchy()
+    names.update(n.strip().upper() for n in
+      hierarchy.overall_counts().resnames)
+  found, server = [], None
+  for name in sorted(names - given):
+    kind = iotbx.pdb.common_residue_names_get_class(name)
+    if kind not in ("other", "common_small_molecule"):
+      if kind.startswith("common"): continue
+      if server is None:
+        import mmtbx.monomer_library.server
+        server = mmtbx.monomer_library.server.server()
+      if server.get_comp_comp_id_direct(name) is not None: continue
+    for file_name in (name, name + "_" + name): # CON_CON.cif, for Windows
+      path = os.path.join(library, name[0].lower(), file_name + ".cif")
+      if os.path.isfile(path):
+        found.append((name, os.path.abspath(path)))
+        break
+  return found
+
+def without_restraints(log_name):
+  """Names of residues whose geometry was not checked, as given in the log"""
+  names = set()
+  with open(log_name, errors="replace") as f:
+    for line in f:
+      if line.strip().startswith("Unknown residues:"):
+        names.update(re.findall(r"'([^']+)':", line))
+  return sorted(names)
 
 def default_name(args):
   """The model file: the first coordinate file that has atoms in it"""
@@ -1020,7 +1100,7 @@ def main(args):
   if not args or "-h" in args or "--help" in args:
     print(__doc__.strip())
     return 0
-  nproc, outdir, prefix, args = parse(args)
+  nproc, outdir, prefix, library, args = parse(args)
   for arg in args:
     if "=" not in arg and not arg.startswith("-") and not os.path.exists(arg):
       sys.exit("mpvalidate: no such file: %s" % arg)
@@ -1033,6 +1113,14 @@ def main(args):
   if outdir:
     if not os.path.isdir(outdir): os.makedirs(outdir)
     prefix = os.path.join(outdir, os.path.basename(prefix))
+
+  restraints = []
+  if library:
+    library = find_library(library)
+    restraints = library_restraints(library, args)
+    print("Restraints from %s: %s" % (library,
+      ", ".join(name for name, path in restraints) or "none needed"))
+    args = args + [path for name, path in restraints]
 
   start = time.time()
   def progress(text):
@@ -1079,14 +1167,19 @@ def main(args):
     write_coot1_script(prefix + "_coot1.py", problems, probe_file)
     names.insert(1, (os.path.basename(prefix) + "_coot1.py",
       "to-do list for Coot 1"))
+  unchecked = without_restraints(log_name)
   params = inputs.params.input
   data_file = params.xray_data.file_name
   lines = write_summary(prefix + "_summary.txt", problems,
-    params.pdb.file_name[0], data_file, names)
+    params.pdb.file_name[0], data_file, names, library, restraints,
+    unchecked)
   progress("Done")
   end = lines.index("Problems by chain")
   first = lines.index("Overall quality")
   print("\n" + "\n".join(lines[first:end]).rstrip())
+  if unchecked:
+    print("\nWARNING: no restraints for %s, so geometry was not checked" %
+      ", ".join(unchecked))
   print("\nWhat to look at first: %s_summary.txt" % prefix)
   return 0
 
