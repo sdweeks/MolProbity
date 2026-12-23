@@ -8,8 +8,9 @@ faster and with output that is easier to use. Files are written to the folder
 <model>_molprobity:
 
   <model>_molprobity_summary.txt  what to look at first: START HERE
-  <model>_molprobity_coot.py      to-do list for Coot
-  <model>_molprobity_probe.txt    contact dots, loaded by the Coot script
+  <model>_molprobity_coot.py      to-do list for Coot 0.9
+  <model>_molprobity_coot1.py     to-do list for Coot 1
+  <model>_molprobity_probe.txt    contact dots, loaded by the Coot scripts
   <model>_molprobity_maps.mtz     2mFo-DFc and mFo-DFc maps (with data)
   <model>_molprobity.out          standard molprobity.molprobity report
   <model>_molprobity.log          log of the run
@@ -102,6 +103,20 @@ class Background(object):
         pass
       child["handle"].close()
     self.jobs = {}
+
+def find_reduce_and_probe():
+  """
+  cctbx from conda-forge does not come with reduce and probe, and does not see
+  them when they are added (see install_mpvalidate.sh).
+  """
+  import libtbx.load_env
+  environment = libtbx.env.__class__
+  original = environment.has_module
+  def has_module(self, name, *args, **kwds):
+    if original(self, name, *args, **kwds): return True
+    return name in ("reduce", "probe") and \
+      os.path.isfile(self.under_build("%s/exe/%s" % (name, name)))
+  environment.has_module = has_module
 
 # ---------------------------------------------------------------------------
 # Not repeating calculations
@@ -653,7 +668,7 @@ def write_summary(file_name, problems, model_file, data_file, names):
   if problems.clashes:
     lines += heading("Clashes (%d contacts, %d pairs of residues)" % (
       problems.n_clashes, len(problems.clashes)))
-    lines += ["  The worst contact of each pair. The Coot script lists them all.",
+    lines += ["  The worst contact of each pair. The Coot scripts list them all.",
       ""]
     for r, n in problems.clashes:
       a, b = r.atoms_info[:2]
@@ -701,14 +716,35 @@ def write_summary(file_name, problems, model_file, data_file, names):
   lines += heading("Files")
   lines += ["  %-*s  %s" % (max(len(n) for n, t in names), name, text)
     for name, text in names]
-  lines += ["", "  In Coot: Calculate > Run Script..., choose the _coot.py file.",
-    ""]
+  lines += ["", "  In Coot: Calculate > Run Script..., and choose _coot.py for Coot 0.9",
+    "  or _coot1.py for Coot 1.", ""]
   with open(file_name, "w") as f:
     f.write("\n".join(lines))
   return lines
 
 # ---------------------------------------------------------------------------
-# Coot script
+# Coot scripts
+
+FIND_PROBE_FILE = '''
+def mpvalidate_probe_file(name, folder):
+  # The files may have been moved or renamed together since they were written
+  import os.path
+  places = []
+  try:
+    script = os.path.abspath(__file__)
+    places.append(os.path.join(os.path.dirname(script), name))
+    for ending in ("_coot.py", "_coot1.py"):
+      if script.endswith(ending):
+        places.append(script[:-len(ending)] + "_probe.txt")
+  except NameError:
+    pass
+  places.extend([name, os.path.join(folder, name)])
+  for place in places:
+    if os.path.isfile(place): return place
+  print("MolProbity: contact dots not shown, cannot find " + name)
+  return None
+
+'''
 
 COOT_TAIL = '''
 # Added by mpvalidate: more lists, and contact dots found next to this script
@@ -741,40 +777,19 @@ class mpvalidate_gui(coot_molprobity_todo_list_gui):
       density  = [_text, _number, _number, _point],
       flips    = [_text, _point],
       waters   = [_text, _number, _number, _point])
-
-def mpvalidate_probe_file(name, folder):
-  # The files may have been moved or renamed together since they were written
-  import os.path
-  places = []
-  try:
-    script = os.path.abspath(__file__)
-    places.append(os.path.join(os.path.dirname(script), name))
-    if script.endswith("_coot.py"):
-      places.append(script[:-len("_coot.py")] + "_probe.txt")
-  except NameError:
-    pass
-  places.extend([name, os.path.join(folder, name)])
-  for place in places:
-    if os.path.isfile(place): return place
-  print("MolProbity: contact dots not shown, cannot find " + name)
-  return None
-
 '''
 
-def improve_coot_script(file_name, problems, probe_file):
-  with open(file_name) as f: text = f.read()
-  start = text.find("\nhandle_read_draw_probe_dots_unformatted(")
-  if start < 0: start = text.find("\ngui = coot_molprobity_todo_list_gui(")
-  if start < 0 or "class coot_molprobity_todo_list_gui" not in text:
-    return False # a version this does not know: leave its script alone
+def coot_lists(problems):
+  """Rows for the lists that both scripts show; each ends with a position"""
+  v = problems.validation
   lists = {}
   lists["worst"] = [(r.label(), ", ".join(r.kinds()), r.xyz)
     for r in problems.worst() if r.severity()[0] > 1][:50]
   lists["peptide"] = [("%s %s %s" % residue_key(r),
     {1: "cis", 2: "twisted"}.get(r.omega_type, ""),
-    round(r.omega, 1), point(r.xyz)) for r in outliers(problems.validation.omegalyze)]
-  lists["geometry"] = [("%s %s %s" % key, text_, round(sigmas, 1), xyz)
-    for sigmas, key, text_, xyz in problems.geometry]
+    round(r.omega, 1), point(r.xyz)) for r in outliers(v.omegalyze)]
+  lists["geometry"] = [("%s %s %s" % key, text, round(sigmas, 1), xyz)
+    for sigmas, key, text, xyz in problems.geometry]
   lists["density"] = [("%s %s %s" % residue_key(r), round(r.score, 2),
     round(r.b_iso, 1), point(r.xyz))
     for r in sorted(problems.poor_density, key=lambda r: r.score)]
@@ -783,7 +798,17 @@ def improve_coot_script(file_name, problems, probe_file):
   lists["waters"] = [("%s %s" % residue_key(r)[:2], round(r.score, 2),
     round(r.b_iso, 1), point(r.xyz))
     for r in sorted(problems.waters(), key=lambda r: r.score)]
-  tail = COOT_TAIL
+  return lists
+
+def improve_coot_script(file_name, problems, probe_file):
+  """Coot 0.9: adds to the script that MolProbity wrote"""
+  with open(file_name) as f: text = f.read()
+  start = text.find("\nhandle_read_draw_probe_dots_unformatted(")
+  if start < 0: start = text.find("\ngui = coot_molprobity_todo_list_gui(")
+  if start < 0 or "class coot_molprobity_todo_list_gui" not in text:
+    return False # a version this does not know: leave its script alone
+  lists = coot_lists(problems)
+  tail = COOT_TAIL + FIND_PROBE_FILE
   for name in sorted(lists): tail += "data[%r] = %r\n" % (name, lists[name])
   if probe_file is not None:
     tail += "probe_file = mpvalidate_probe_file(%r, %r)\n" % (
@@ -794,6 +819,167 @@ def improve_coot_script(file_name, problems, probe_file):
   tail += "gui = mpvalidate_gui(data=data)\n"
   with open(file_name, "w") as f: f.write(text[:start] + "\n" + tail)
   return True
+
+COOT1_WINDOW = '''
+# what Coot calls the kinds of contact dots
+DOT_NAMES = ("wide contact", "close contact", "small overlap", "bad overlap",
+             "H-bonds")
+
+class MpvalidateRow(GObject.Object):
+  def __init__(self, row):
+    super().__init__()
+    self.values = row[:-1]
+    self.xyz = row[-1]
+
+class MpvalidateWindow(object):
+  def __init__(self, title, lists, probe_file):
+    self.window = Gtk.Window(title=title)
+    self.window.set_default_size(640, 560)
+    outside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    inside = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+    inside.set_vexpand(True)
+    stack = Gtk.Stack()
+    stack.set_hexpand(True)
+    sidebar = Gtk.StackSidebar()
+    sidebar.set_stack(stack)
+    inside.append(sidebar)
+    inside.append(stack)
+    outside.append(inside)
+    shown = [entry for entry in lists if entry[2]]
+    for name, columns, rows in shown:
+      scrolled = Gtk.ScrolledWindow()
+      scrolled.set_child(self.make_table(columns, rows))
+      stack.add_titled(scrolled, name, "%s (%d)" % (name, len(rows)))
+    if not shown:
+      stack.add_titled(Gtk.Label(label="No problems found"), "none", "Results")
+    outside.append(self.make_buttons(probe_file))
+    self.window.set_child(outside)
+    self.window.present()
+
+  def make_table(self, columns, rows):
+    store = Gio.ListStore(item_type=MpvalidateRow)
+    for row in rows: store.append(MpvalidateRow(row))
+    view = Gtk.ColumnView()
+    view.set_single_click_activate(False)
+    for i, name in enumerate(columns):
+      factory = Gtk.SignalListItemFactory()
+      factory.connect("setup", self.set_up_cell)
+      factory.connect("bind", self.fill_cell, i)
+      column = Gtk.ColumnViewColumn(title=name, factory=factory)
+      column.set_resizable(True)
+      if name in ("Residue", "Atom 1", "Atom 2"): column.set_fixed_width(150)
+      if name in ("Problem", "Problems"): column.set_expand(True)
+      column.set_sorter(Gtk.CustomSorter.new(self.compare, i))
+      view.append_column(column)
+    selection = Gtk.SingleSelection()
+    selection.set_autoselect(False)
+    selection.set_model(Gtk.SortListModel(model=store, sorter=view.get_sorter()))
+    selection.set_selected(Gtk.INVALID_LIST_POSITION)
+    selection.connect("notify::selected-item", self.on_select)
+    view.set_model(selection)
+    # double click or Enter: go to the selected row again
+    view.connect("activate", lambda view, position: self.on_select(selection))
+    return view
+
+  def set_up_cell(self, factory, cell):
+    label = Gtk.Label(xalign=0)
+    cell.set_child(label)
+
+  def fill_cell(self, factory, cell, i):
+    value = cell.get_item().values[i]
+    cell.get_child().set_text(value if isinstance(value, str) else "%g" % value)
+
+  def compare(self, a, b, i):
+    a, b = self.sort_value(a.values[i]), self.sort_value(b.values[i])
+    return (a > b) - (a < b)
+
+  def sort_value(self, value):
+    # numbers inside text sort as numbers: A 9 before A 10
+    if not isinstance(value, str): return value
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+      for part in re.split("([0-9]+)", value) if part]
+
+  def on_select(self, selection, *args):
+    row = selection.get_selected_item()
+    if row is not None:
+      coot.set_rotation_centre(*row.xyz)
+      coot.graphics_draw()
+
+  def make_buttons(self, probe_file):
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    for side in ("top", "bottom", "start", "end"):
+      getattr(box, "set_margin_" + side)(6)
+    if probe_file is not None:
+      coot.handle_read_draw_probe_dots_unformatted(probe_file, 0, 0)
+      self.dots = Gtk.CheckButton(label="Show contact dots")
+      self.overlaps = Gtk.CheckButton(label="Overlaps only")
+      self.dots.set_active(True)
+      self.overlaps.set_active(True)
+      for button in (self.dots, self.overlaps):
+        button.connect("toggled", self.show_dots)
+        box.append(button)
+      self.show_dots()
+    close = Gtk.Button(label="Close")
+    close.set_hexpand(True)
+    close.set_halign(Gtk.Align.END)
+    close.connect("clicked", lambda button: self.window.destroy())
+    box.append(close)
+    return box
+
+  def show_dots(self, *args):
+    self.overlaps.set_sensitive(self.dots.get_active())
+    for i in range(coot.number_of_generic_objects()):
+      name = coot.generic_object_name_py(i)
+      if name not in DOT_NAMES: continue # drawn by something else
+      show = self.dots.get_active() and (not self.overlaps.get_active() or
+        name in ("small overlap", "bad overlap"))
+      coot.set_display_generic_object(i, 1 if show else 0)
+
+'''
+
+def write_coot1_script(file_name, problems, probe_file):
+  """Coot 1: GTK 4, Python 3, and all functions in the coot module"""
+  v = problems.validation
+  lists = coot_lists(problems)
+  def name(r): return "%s %s %s" % residue_key(r)
+  score = lambda r: r.score
+  entries = [
+    ("Look at these first", ["Residue", "Problems"], lists["worst"]),
+    ("Ramachandran outliers", ["Residue", "Phi", "Psi", "Score %"],
+      [(name(r), round(r.phi), round(r.psi), round(r.score, 3), point(r.xyz))
+      for r in sorted(outliers(v.ramalyze), key=score)]),
+    ("Cis and twisted peptides", ["Residue", "Type", "Omega"],
+      lists["peptide"]),
+    ("Rotamer outliers", ["Residue", "Score %"],
+      [(name(r) + conformer(r), round(r.score, 3), point(r.xyz))
+      for r in sorted(outliers(v.rotalyze), key=score)]),
+    ("C-beta deviations", ["Residue", "Deviation"],
+      [(name(r) + conformer(r), round(r.deviation, 3), point(r.xyz))
+      for r in sorted(outliers(v.cbetadev), key=lambda r: -r.deviation)]),
+    ("Geometry", ["Residue", "Problem", "Sigma"], lists["geometry"]),
+    ("Clashes", ["Atom 1", "Atom 2", "Overlap"],
+      [tuple("%s %s" % (name(a), text_or_blank(a.name))
+        for a in r.atoms_info[:2]) + (round(abs(r.overlap), 3), point(r.xyz))
+      for r in sorted(outliers(v.clashes), key=lambda r: r.overlap)]),
+    ("Poor density", ["Residue", "CC", "B"], lists["density"]),
+    ("Asn/Gln/His to flip", ["Residue"], lists["flips"]),
+    ("Waters to check", ["Water", "CC", "B"], lists["waters"])]
+  text = "# MolProbity to-do list for Coot 1, written by mpvalidate\n"
+  text += "import re\nimport gi\ngi.require_version('Gtk', '4.0')\n"
+  text += "from gi.repository import Gio, GObject, Gtk\nimport coot\n"
+  text += FIND_PROBE_FILE + COOT1_WINDOW
+  text += "lists = [\n"
+  for title, columns, rows in entries:
+    text += "  (%r, %r, [\n" % (title, columns)
+    text += "".join("    %r,\n" % (row,) for row in rows) + "  ]),\n"
+  text += "]\n"
+  if probe_file is None:
+    text += "probe_file = None\n"
+  else:
+    text += "probe_file = mpvalidate_probe_file(%r, %r)\n" % (
+      os.path.basename(probe_file), os.path.dirname(os.path.abspath(probe_file)))
+  text += "mpvalidate_window = MpvalidateWindow('MolProbity to-do list', lists, probe_file)\n"
+  with open(file_name, "w") as f: f.write(text)
 
 # ---------------------------------------------------------------------------
 
@@ -857,6 +1043,7 @@ def main(args):
   from libtbx.utils import Sorry
   from mmtbx.command_line import molprobity
   background = Background(nproc)
+  find_reduce_and_probe()
   skip_repeated_scaling()
   run_in_background(background, progress)
   log_name = prefix + ".log"
@@ -882,12 +1069,16 @@ def main(args):
       names.append((os.path.basename(prefix) + suffix, text))
       return prefix + suffix
     return None
-  coot_file = file_of("_coot.py", "to-do list for Coot")
-  probe_file = file_of("_probe.txt", "contact dots, loaded by the Coot script")
+  coot_file = file_of("_coot.py", "to-do list for Coot 0.9")
+  probe_file = file_of("_probe.txt", "contact dots, loaded by the Coot scripts")
   file_of("_maps.mtz", "2mFo-DFc and mFo-DFc maps")
   file_of(".out", "full MolProbity report")
   file_of(".log", "log of the run")
-  if coot_file is not None: improve_coot_script(coot_file, problems, probe_file)
+  if coot_file is not None: # not with output.coot=False
+    improve_coot_script(coot_file, problems, probe_file)
+    write_coot1_script(prefix + "_coot1.py", problems, probe_file)
+    names.insert(1, (os.path.basename(prefix) + "_coot1.py",
+      "to-do list for Coot 1"))
   params = inputs.params.input
   data_file = params.xray_data.file_name
   lines = write_summary(prefix + "_summary.txt", problems,

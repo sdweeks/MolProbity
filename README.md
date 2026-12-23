@@ -245,8 +245,13 @@ MolProbity is the name of the Richardson Lab's structure validation service. Its
 <a name="mpvalidate"></a>
 ## 4. Command line validation, without the website
 
-`cmdline/mpvalidate` needs only CCP4, Phenix or cctbx (with reduce and probe),
-not PHP or a web server. After setting up CCP4 or Phenix as usual:
+`cmdline/mpvalidate` needs CCP4 or Phenix, but not PHP or a web server. On a
+machine with neither, run this once. It needs internet access and about 5 GB,
+but no administrator rights:
+
+    cmdline/install_mpvalidate.sh
+
+Then, or after setting up CCP4 or Phenix as usual:
 
     cmdline/mpvalidate model.pdb data.mtz
 
@@ -257,7 +262,8 @@ without its repeated calculations, and writes to `model_molprobity/`:
 |---|---|
 | `*_summary.txt` | what to look at first, then problems by type |
 | `*_coot.py` | to-do list for Coot 0.9 (Calculate > Run Script...) |
-| `*_probe.txt` | contact dots, loaded by the Coot script |
+| `*_coot1.py` | the same for Coot 1 |
+| `*_probe.txt` | contact dots, loaded by the Coot scripts |
 | `*_maps.mtz` | 2mFo-DFc and mFo-DFc maps, if there are data |
 | `*.out`, `*.log` | the standard report and log |
 
